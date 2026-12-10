@@ -658,6 +658,24 @@ void ScrewNavigationWidget::UpdatePlannedScrews()
         inverseImageTransform->SetMatrix( currentObject->GetWorldTransform()->GetMatrix() );
         inverseImageTransform->Inverse();
 
+        // Live pointer direction expressed in image (local) coordinates.
+        // This is the same vector that GetAxial/GetSagittalPositionAndOrientation derive their angles from,
+        // kept here in raw (signed) form so the planned-screw overlay can use atan2 instead of acos.
+        double pointerDirImg[3];
+        {
+            double pTip[4]  = { m_pointerDirection[0], m_pointerDirection[1], m_pointerDirection[2], 1.0 };
+            double pBase[4] = { 0.0, 0.0, 0.0, 1.0 };
+            double wTip[4], wBase[4], iTip[4], iBase[4];
+            pointerTransform->MultiplyPoint( pTip, wTip );
+            pointerTransform->MultiplyPoint( pBase, wBase );
+            inverseImageTransform->MultiplyPoint( wTip, iTip );
+            inverseImageTransform->MultiplyPoint( wBase, iBase );
+            pointerDirImg[0] = iTip[0] - iBase[0];
+            pointerDirImg[1] = iTip[1] - iBase[1];
+            pointerDirImg[2] = iTip[2] - iBase[2];
+            vtkMath::Normalize( pointerDirImg );
+        }
+
         for( int i = 0; i < m_PlannedScrewList.size(); ++i )
         {
             double screwDiameter = m_PlannedScrewList[i]->GetScrewDiameter();
@@ -670,10 +688,17 @@ void ScrewNavigationWidget::UpdatePlannedScrews()
                 if( m_PlannedScrewList[i]->IsCoordinateWorldTransform() )
                 {
                     inverseImageTransform->TransformPoint( pointerPos, pointerPos );
-                    inverseImageTransform->TransformPoint( pointerOrientation, pointerOrientation );
+                    // A direction must be transformed as a vector (rotation only), not as a point:
+                    // TransformPoint would add the inverse transform's translation and corrupt the direction.
+                    inverseImageTransform->TransformVector( pointerOrientation, pointerOrientation );
                 }
 
                 vtkMath::Normalize( pointerOrientation );
+
+                // Keep the planned-screw direction in raw (signed) image coordinates for atan2-based
+                // in-plane angles below. The acos() values that follow are left only for legacy use.
+                double screwDirImg[3] = { pointerOrientation[0], pointerOrientation[1], pointerOrientation[2] };
+
                 pointerOrientation[0] = std::acos( pointerOrientation[0] ) * 180.0 / vtkMath::Pi();
                 pointerOrientation[1] = std::acos( pointerOrientation[1] ) * 180.0 / vtkMath::Pi();
                 pointerOrientation[2] = std::acos( pointerOrientation[2] ) * 180.0 / vtkMath::Pi();
@@ -691,8 +716,13 @@ void ScrewNavigationWidget::UpdatePlannedScrews()
                 {
                     vtkSmartPointer<vtkTransform> axialTransform = vtkSmartPointer<vtkTransform>::New();
                     axialTransform->PostMultiply();
-                    double screwrot = 90 - pointerOrientation[0];
-                    double planerot = -90 + m_currentAxialOrientation[0];
+                    // In-plane angle in the axial (image X-Y) plane, measured from +Y toward +X.
+                    // atan2 keeps the sign of the orthogonal component and ignores the out-of-plane (Z)
+                    // component, avoiding the 90/180 deg flips that (90 - acos(x)) produced once the
+                    // trajectory angled past the in-plane boundary. In the regime where the old code was
+                    // correct (in-plane, anterior) these expressions are numerically identical to it.
+                    double screwrot = vtkMath::DegreesFromRadians( std::atan2( screwDirImg[0], screwDirImg[1] ) );
+                    double planerot = -vtkMath::DegreesFromRadians( std::atan2( pointerDirImg[0], pointerDirImg[1] ) );
                     if( !m_isAxialViewFlipped )
                     {
                         screwrot   = -screwrot;
@@ -731,8 +761,13 @@ void ScrewNavigationWidget::UpdatePlannedScrews()
                 {
                     vtkSmartPointer<vtkTransform> sagittalTransform = vtkSmartPointer<vtkTransform>::New();
                     sagittalTransform->PostMultiply();
-                    double screwrot = sagPointerOrientation[2];
-                    double planerot = -m_currentSagittalOrientation[2];
+                    // In-plane angle in the sagittal (image Z-Y) plane. As above, atan2 of the signed
+                    // in-plane components replaces acos of a single direction cosine; the +90 offset and
+                    // sign convention match the sagittal reslice. Numerically identical to the old code in
+                    // the regime where it was correct (in-plane, anterior).
+                    double screwrot = vtkMath::DegreesFromRadians( std::atan2( screwDirImg[1], screwDirImg[2] ) ) + 90;
+                    double planerot =
+                        -( vtkMath::DegreesFromRadians( std::atan2( pointerDirImg[1], pointerDirImg[2] ) ) + 90 );
                     if( m_isSagittalViewFlipped )
                     {
                         screwrot   = -screwrot;
